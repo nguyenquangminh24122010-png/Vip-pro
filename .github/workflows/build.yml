@@ -7,98 +7,45 @@ on:
       - "NEXUS-SOURCE.zip"
       - ".github/workflows/build.yml"
 
-permissions:
-  contents: read
-
 jobs:
   build:
-    name: Build unsigned iOS IPA
-    runs-on: macos-latest
-    timeout-minutes: 45
+    runs-on: macos-15
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Extract source and verify Xcode project
-        shell: bash
+      - name: Extract NEXUS source
         run: |
-          set -euo pipefail
-          test -f NEXUS-SOURCE.zip || { echo "NEXUS-SOURCE.zip is missing from repository root"; exit 1; }
-          mkdir -p "$RUNNER_TEMP/nexus-source"
-          unzip -q NEXUS-SOURCE.zip -d "$RUNNER_TEMP/nexus-source"
-          PROJECT_PATH="$(find "$RUNNER_TEMP/nexus-source" -name 'ThreeOneOSFive.xcodeproj' -type d -print -quit)"
-          test -n "$PROJECT_PATH" || { echo "ThreeOneOSFive.xcodeproj not found"; exit 1; }
-          SOURCE_ROOT="$(dirname "$PROJECT_PATH")"
-          SCHEME_DIR="$PROJECT_PATH/xcshareddata/xcschemes"
-          mkdir -p "$SCHEME_DIR"
-          cat > "$SCHEME_DIR/NEXUS.xcscheme" <<'SCHEME'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <Scheme LastUpgradeVersion="1600" version="1.7">
-             <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
-                <BuildActionEntries>
-                   <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">
-                      <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="3105A500" BuildableName="NEXUS.app" BlueprintName="NEXUS" ReferencedContainer="container:ThreeOneOSFive.xcodeproj" />
-                   </BuildActionEntry>
-                </BuildActionEntries>
-             </BuildAction>
-             <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES" />
-             <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" debugServiceExtension="internal" allowLocationSimulation="YES" />
-             <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES" savedToolIdentifier="" useCustomWorkingDirectory="NO" debugDocumentVersioning="YES">
-                <BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="3105A500" BuildableName="NEXUS.app" BlueprintName="NEXUS" ReferencedContainer="container:ThreeOneOSFive.xcodeproj" /></BuildableProductRunnable>
-             </ProfileAction>
-             <AnalyzeAction buildConfiguration="Debug" />
-             <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES" />
-          </Scheme>
-          SCHEME
-          echo "PROJECT_PATH=$PROJECT_PATH" >> "$GITHUB_ENV"
-          echo "SOURCE_ROOT=$SOURCE_ROOT" >> "$GITHUB_ENV"
-          echo "SCHEME_DIR=$SCHEME_DIR" >> "$GITHUB_ENV"
+          test -f NEXUS-SOURCE.zip
+          mkdir -p source
+          unzip -q NEXUS-SOURCE.zip -d source
+          PROJECT="$(find source -name 'ThreeOneOSFive.xcodeproj' -print -quit)"
+          test -n "$PROJECT"
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
 
-      - name: Show Xcode project and scheme
-        shell: bash
+      - name: Build unsigned app
         run: |
-          set -euo pipefail
-          xcodebuild -version
-          xcodebuild -list -project "$PROJECT_PATH"
-
-      - name: Build NEXUS for iOS (unsigned)
-        shell: bash
-        run: |
-          set -o pipefail
-          DERIVED="$RUNNER_TEMP/NEXUSDerivedData"
           xcodebuild \
-            -project "$PROJECT_PATH" \
-            -scheme NEXUS \
+            -project "$PROJECT" \
+            -scheme 3105 \
             -configuration Release \
             -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$DERIVED" \
-            PRODUCT_NAME=NEXUS \
-            INFOPLIST_KEY_CFBundleDisplayName=NEXUS \
+            -derivedDataPath "$RUNNER_TEMP/NEXUSDerivedData" \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            build 2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild.log"
-          APP_PATH="$(find "$DERIVED/Build/Products/Release-iphoneos" -maxdepth 1 -type d -name '*.app' -print -quit)"
-          test -n "$APP_PATH" || { echo "NEXUS.app was not produced"; exit 1; }
-          PACKAGE="$RUNNER_TEMP/nexus-ipa"
-          mkdir -p "$PACKAGE/Payload"
-          ditto "$APP_PATH" "$PACKAGE/Payload/NEXUS.app"
-          (cd "$PACKAGE" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/NEXUS.ipa" Payload)
-          ls -lh "$GITHUB_WORKSPACE/NEXUS.ipa"
+            build
 
-      - name: Upload NEXUS IPA
+      - name: Package IPA
+        run: |
+          APP="$RUNNER_TEMP/NEXUSDerivedData/Build/Products/Release-iphoneos/3105.app"
+          test -d "$APP"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qr "$GITHUB_WORKSPACE/NEXUS.ipa" Payload
+
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: NEXUS-IPA
           path: NEXUS.ipa
           if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: NEXUS-build-log
-          path: xcodebuild.log
-          if-no-files-found: ignore
-          retention-days: 7
