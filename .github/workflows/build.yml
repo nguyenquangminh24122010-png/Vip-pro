@@ -1,0 +1,75 @@
+name: Build NEXUS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "NEXUS-SOURCE.zip"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsigned iOS IPA
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check source archive
+        run: |
+          test -f NEXUS-SOURCE.zip || { echo "NEXUS-SOURCE.zip is missing from repository root"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/nexus-source"
+          unzip -q NEXUS-SOURCE.zip -d "$RUNNER_TEMP/nexus-source"
+          PROJECT_PATH="$(find "$RUNNER_TEMP/nexus-source" -name 'ThreeOneOSFive.xcodeproj' -print -quit)"
+          test -n "$PROJECT_PATH" || { echo "ThreeOneOSFive.xcodeproj not found in NEXUS-SOURCE.zip"; exit 1; }
+          echo "PROJECT_PATH=$PROJECT_PATH" >> "$GITHUB_ENV"
+          echo "SOURCE_ROOT=$(dirname "$PROJECT_PATH")" >> "$GITHUB_ENV"
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build NEXUS for iOS (unsigned)
+        shell: bash
+        run: |
+          set -o pipefail
+          DERIVED="$RUNNER_TEMP/NEXUSDerivedData"
+          xcodebuild \
+            -project "$PROJECT_PATH" \
+            -target NEXUS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$DERIVED" \
+            PRODUCT_NAME=NEXUS \
+            INFOPLIST_KEY_CFBundleDisplayName=NEXUS \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee "$GITHUB_WORKSPACE/xcodebuild.log"
+          APP_PATH="$(find "$DERIVED/Build/Products/Release-iphoneos" -maxdepth 1 -type d -name '*.app' -print -quit)"
+          test -n "$APP_PATH" || { echo "NEXUS.app was not produced"; exit 1; }
+          PACKAGE="$RUNNER_TEMP/nexus-ipa"
+          mkdir -p "$PACKAGE/Payload"
+          ditto "$APP_PATH" "$PACKAGE/Payload/NEXUS.app"
+          (cd "$PACKAGE" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/NEXUS.ipa" Payload)
+          ls -lh "$GITHUB_WORKSPACE/NEXUS.ipa"
+
+      - name: Upload NEXUS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEXUS-IPA
+          path: NEXUS.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NEXUS-build-log
+          path: xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
